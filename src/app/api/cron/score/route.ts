@@ -37,9 +37,12 @@ const NEIGHBOR_MAX_ROWS = 3000;
 const TOP_MAX_ROWS = 3000;
 const BACKLOG_SPAN_DAYS = 120;
 // 이 시각을 넘기면 창 밖 행 저장은 다음 회차로 미룬다(함수 상한 60초)
-const OLD_ROWS_DEADLINE_MS = 42_000;
-// 이 시각을 넘기면 어떤 행이든 저장을 멈추고 다음 회차로 미룬다 — 504 보다 낫다
-const HARD_DEADLINE_MS = 52_000;
+const OLD_ROWS_DEADLINE_MS = 34_000;
+// 이 시각을 넘기면 어떤 행이든 저장을 멈추고 다음 회차로 미룬다 — 504 보다 낫다.
+// 52초였을 때는 저장 뒤 재태깅·지표 추출이 더 붙어 60초를 넘기거나(12/5, 12/7 17:38 504),
+// 성공해도 틱이 다음 단계로 잇는 기준(50초)을 넘겨 썸네일이 밀렸다(12/6 21:00 55초).
+// 미룬 행은 다음 회차가 잇고, 회차는 15분 예약 호출로 자주 돈다.
+const HARD_DEADLINE_MS = 40_000;
 // 창 안 행도 묶음이 그대로면 이 시간 안에는 다시 채점·저장하지 않는다 — 신선도 감쇠는
 // 여섯 시간에 한 번 반영해도 목록 순서에 차이가 없고, 7일 창 7천 행을 매 회차 다시
 // 채점·저장하는 것만으로 60초를 넘겼다
@@ -459,6 +462,11 @@ export async function GET(request: NextRequest) {
   }
   let retagged = 0;
   for (let i = 0; i < retagPayload.length; i += CHUNK) {
+    // 재태깅 대기 행은 scored_at 이 비어 있어 다음 회차가 다시 집는다 — 시간이 없으면 미룬다
+    if (Date.now() - startedAt > HARD_DEADLINE_MS) {
+      deferred += retagPayload.length - i;
+      break;
+    }
     const chunk = retagPayload.slice(i, i + CHUNK);
     const rtErr = await upsertOnce(chunk);
     if (rtErr) {

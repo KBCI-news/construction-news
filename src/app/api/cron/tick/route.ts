@@ -30,16 +30,24 @@ const NEXT_HOP_BEFORE_MS = 50_000;
 /**
  * 밀린 단계를 가장 오래 밀린 것부터 — 고정 순서면 방문이 25분 넘게 끊길 때마다 수집이 다시 밀려
  * 그것만 돌고, 채점(중복 묶기)·썸네일은 몇 시간씩 굶었다(10/15 점심: 채점 1시간 52분, 썸네일 2시간 9분).
- * ran_at 이 오래된 순으로 세우면 세 단계가 번갈아 돈다.
+ *
+ * 기준은 마지막 "시도" 시각(ran_at 과 claimed_at 중 늦은 쪽)이다. 성공 시각(ran_at)만 보면 60초를
+ * 넘겨 504 난 단계는 ran_at 이 그대로라 다음 틱도 그 단계부터 잡고, 50초를 넘긴 단계 뒤로는 다음
+ * 단계로 이어지지 않아 나머지 둘이 밀렸다(12/7 11:44 썸네일, 17:38 채점). 방금 실패한 단계는
+ * claimed_at 이 남아 있으므로 뒤로 보내고, 다른 단계가 밀려 있지 않으면 다음 틱이 다시 잡는다.
  */
 async function staleFirst(supabase: ReturnType<typeof getSupabaseAdmin>): Promise<CronKey[]> {
-  const { data, error } = await supabase.from("cron_state").select("key,ran_at");
+  const { data, error } = await supabase.from("cron_state").select("key,ran_at,claimed_at");
   if (error || !data) return ORDER;
-  const ranAt = new Map<string, number>(
-    data.map((r: { key: string; ran_at: string | null }) => [r.key, r.ran_at ? Date.parse(r.ran_at) : 0]),
+  const ms = (v: string | null) => (v ? Date.parse(v) || 0 : 0);
+  const triedAt = new Map<string, number>(
+    data.map((r: { key: string; ran_at: string | null; claimed_at: string | null }) => [
+      r.key,
+      Math.max(ms(r.ran_at), ms(r.claimed_at)),
+    ]),
   );
   // 상태 행이 없는 단계는 한 번도 안 돈 것 — 가장 오래된 것으로 친다
-  return [...ORDER].sort((a, b) => (ranAt.get(a) ?? 0) - (ranAt.get(b) ?? 0));
+  return [...ORDER].sort((a, b) => (triedAt.get(a) ?? 0) - (triedAt.get(b) ?? 0));
 }
 
 async function runStep(base: string, secret: string, key: CronKey, hop: number, started: number) {
